@@ -27,7 +27,22 @@ export function rrfFuse(rankedLists, idFn, { k = RRF_K } = {}) {
     .map(([id, score]) => ({ ...items.get(id), score }));
 }
 
+// FTS5 parses its MATCH string as a query expression, so '-', '+', '/', ':',
+// '"', '*', '(', ')', '^' and a bare token after a hyphen (e.g. the "on" in
+// "power-on") are read as operators / column filters. Raw user text like
+// "power-on", "on/off", "C++", or "wifi-6E" therefore throws errors such as
+// `no such column: on`. Neutralize by extracting bare word/number tokens and
+// double-quoting each as a literal FTS5 phrase (implicit AND between them,
+// matching the previous multi-term behavior). The vector side still embeds the
+// ORIGINAL query, so semantic recall is unaffected.
+export function sanitizeFtsQuery(query) {
+  const tokens = query.match(/[\p{L}\p{N}]+/gu) || [];
+  return tokens.map(t => `"${t.replace(/"/g, '""')}"`).join(' ');
+}
+
 function bm25Top(db, query, top_k) {
+  const match = sanitizeFtsQuery(query);
+  if (!match) return []; // no searchable tokens (query was all punctuation)
   return db.prepare(`
     SELECT chunks.id, chunks.path, chunks.heading_path, chunks.text,
            bm25(fts) AS bm25_score
@@ -35,7 +50,7 @@ function bm25Top(db, query, top_k) {
     WHERE fts MATCH ?
     ORDER BY bm25_score
     LIMIT ?
-  `).all(query, top_k);
+  `).all(match, top_k);
 }
 
 function vectorTop(db, qVecBuffer, top_k) {
